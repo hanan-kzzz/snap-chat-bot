@@ -6,6 +6,9 @@ export interface BotConfig {
   geminiModel: string;
   botPersona: string;
   pollIntervalMs: number;
+  dynamicDelay: boolean;
+  minReplyDelayMs: number;
+  maxReplyDelayMs: number;
   autoSend: boolean;
   headless: boolean;
   chatWithNewFriends: boolean;
@@ -34,6 +37,16 @@ export function loadConfig(): BotConfig {
 
   const userDataDir = path.resolve(process.env.USER_DATA_DIR?.trim() || './.browser-profile');
 
+  const minReplyDelayRaw = Number(process.env.MIN_REPLY_DELAY_MS ?? '1500');
+  const minReplyDelayMs = Number.isFinite(minReplyDelayRaw) && minReplyDelayRaw >= 0
+    ? minReplyDelayRaw
+    : 1500;
+
+  const maxReplyDelayRaw = Number(process.env.MAX_REPLY_DELAY_MS ?? '7000');
+  const maxReplyDelayMs = Number.isFinite(maxReplyDelayRaw) && maxReplyDelayRaw >= minReplyDelayMs
+    ? maxReplyDelayRaw
+    : Math.max(7000, minReplyDelayMs);
+
   return {
     geminiApiKey,
     geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
@@ -41,6 +54,9 @@ export function loadConfig(): BotConfig {
       process.env.BOT_PERSONA?.trim() ||
       'You are Skkaki, a 20-year-old graphic designer from China. Reply on Snapchat with a playful, flirty, and romantic vibe. Keep replies short (1-2 sentences), charming, warm, and natural.',
     pollIntervalMs,
+    dynamicDelay: process.env.DYNAMIC_DELAY?.trim().toLowerCase() !== 'false',
+    minReplyDelayMs,
+    maxReplyDelayMs,
     autoSend: process.env.AUTO_SEND?.trim().toLowerCase() === 'true',
     headless: process.env.HEADLESS?.trim().toLowerCase() === 'true',
     chatWithNewFriends: process.env.CHAT_WITH_NEW_FRIENDS?.trim().toLowerCase() !== 'false',

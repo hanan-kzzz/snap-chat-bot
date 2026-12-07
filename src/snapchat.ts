@@ -1,6 +1,10 @@
-import { Browser, BrowserContext, Page, chromium } from 'playwright';
+import { Browser, BrowserContext, Locator, Page, chromium } from 'playwright';
 import { BotConfig } from './config.js';
 import { ChatMessage, GeminiReplyGenerator } from './gemini.js';
+
+function randomBetween(min: number, max: number): number {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
 
 /**
  * Semantic selectors for Snapchat Web (web.snapchat.com).
@@ -105,7 +109,13 @@ export class SnapchatWebBot {
       }
 
       if (!this.running) break;
-      await new Promise((resolve) => setTimeout(resolve, this.config.pollIntervalMs));
+      const waitMs = this.config.dynamicDelay
+        ? randomBetween(
+            Math.max(1500, Math.round(this.config.pollIntervalMs * 0.7)),
+            Math.round(this.config.pollIntervalMs * 1.6)
+          )
+        : this.config.pollIntervalMs;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
 
@@ -183,16 +193,7 @@ export class SnapchatWebBot {
         console.log(`[${chatName}] New add-back friend with no messages yet. Generating opener...`);
         const opener = await this.gemini.generateIcebreaker(chatName);
         this.greetedNewFriends.add(chatName);
-
-        await inputBox.click();
-        await inputBox.fill(opener);
-
-        if (this.config.autoSend) {
-          await page.keyboard.press('Enter');
-          console.log(`[${chatName}] Sent opener: "${opener}"`);
-        } else {
-          console.log(`[${chatName}] Drafted opener (press Enter in browser to send): "${opener}"`);
-        }
+        await this.deliverMessage(page, inputBox, chatName, opener, 'opener');
         return;
       }
 
@@ -231,15 +232,39 @@ export class SnapchatWebBot {
     console.log(`[${chatName}] New message: "${latest.text}"`);
     const reply = await this.gemini.generateReply(chatName, history);
     this.lastHandledByChat.set(chatName, fingerprint);
+    await this.deliverMessage(page, inputBox, chatName, reply, 'reply');
+  }
 
+  private async deliverMessage(
+    page: Page,
+    inputBox: Locator,
+    chatName: string,
+    text: string,
+    kind: 'reply' | 'opener'
+  ): Promise<void> {
     await inputBox.click();
-    await inputBox.fill(reply);
+
+    if (this.config.dynamicDelay) {
+      const readPauseMs = randomBetween(
+        this.config.minReplyDelayMs,
+        Math.min(
+          this.config.maxReplyDelayMs,
+          this.config.minReplyDelayMs + text.length * randomBetween(35, 65)
+        )
+      );
+      console.log(`[${chatName}] Waiting ${(readPauseMs / 1000).toFixed(1)}s before typing ${kind}...`);
+      await page.waitForTimeout(readPauseMs);
+      await inputBox.pressSequentially(text, { delay: randomBetween(30, 65) });
+      await page.waitForTimeout(randomBetween(300, 900));
+    } else {
+      await inputBox.fill(text);
+    }
 
     if (this.config.autoSend) {
       await page.keyboard.press('Enter');
-      console.log(`[${chatName}] Sent reply: "${reply}"`);
+      console.log(`[${chatName}] Sent ${kind}: "${text}"`);
     } else {
-      console.log(`[${chatName}] Drafted reply (press Enter in browser to send): "${reply}"`);
+      console.log(`[${chatName}] Drafted ${kind} (press Enter in browser to send): "${text}"`);
     }
   }
 
