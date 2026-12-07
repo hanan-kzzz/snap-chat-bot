@@ -33,6 +33,7 @@ export class SnapchatWebBot {
   private readonly greetedNewFriends = new Set<string>();
   private readonly replyCountByChat = new Map<string, number>();
   private readonly sidebarCooldown = new Map<string, number>();
+  private readonly blockedUrls = new Set<string>();
   private lastStatusLog = '';
 
   constructor(
@@ -192,6 +193,7 @@ export class SnapchatWebBot {
     const chatName = await this.getActiveChatName(page, inputRect.x);
     if (this.isChatBlocked(page.url(), chatName)) {
       this.logStatus(`[Blocked] Ignoring chat "${chatName}" (${page.url()}).`);
+      this.blockedUrls.add(page.url());
       const opened = await this.openNextUnreadChat(page);
       if (opened) await page.waitForTimeout(800);
       return;
@@ -381,12 +383,22 @@ export class SnapchatWebBot {
   }
 
   private async submitUploadedMedia(page: Page): Promise<void> {
-    const sendBtn = page.locator(SELECTORS.sendSnapButton).last();
+    const sendBtn = page
+      .locator('button[type="submit"], button[aria-label*="Send" i], button:has-text("Send"), [data-testid*="send" i]')
+      .last();
     if ((await sendBtn.count()) > 0 && (await sendBtn.isVisible().catch(() => false))) {
       await sendBtn.click();
-    } else {
-      await page.keyboard.press('Enter');
+      await page.waitForTimeout(800);
+      return;
     }
+
+    const activeInput = await this.getVisibleChatInput(page);
+    if (activeInput) {
+      await activeInput.locator.click();
+      await page.waitForTimeout(300);
+    }
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(800);
   }
 
   private async deliverMessage(
