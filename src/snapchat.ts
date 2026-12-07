@@ -284,18 +284,7 @@ export class SnapchatWebBot {
       if (files.length > 0) {
         const chosen = files[randomBetween(0, files.length - 1)];
 
-        // 1a. If <input type="file"> is already in the DOM, use it directly
-        const fileInput = page.locator(SELECTORS.fileInput).first();
-        if ((await fileInput.count()) > 0) {
-          console.log(`[${chatName}] Uploading media via file input: ${path.basename(chosen)}`);
-          await fileInput.setInputFiles(chosen);
-          await page.waitForTimeout(1500);
-          await this.submitUploadedMedia(page);
-          console.log(`[${chatName}] Sent photo/video!`);
-          return;
-        }
-
-        // 1b. Click the Gallery/Upload button on the right side of the "Send a chat" bar
+        // 1a. Click the Gallery/Upload button on the right side of the "Send a chat" bar
         const activeInput = await this.getVisibleChatInput(page);
         if (activeInput) {
           const galleryBtnIndex = await page.evaluate(
@@ -333,12 +322,23 @@ export class SnapchatWebBot {
 
             if (fileChooser) {
               await fileChooser.setFiles(chosen);
-              await page.waitForTimeout(1500);
+              await page.waitForTimeout(2000);
               await this.submitUploadedMedia(page);
               console.log(`[${chatName}] Sent photo/video!`);
               return;
             }
           }
+        }
+
+        // 1b. Fallback: use the last <input type="file"> in the DOM (chat input is usually last)
+        const fileInput = page.locator(SELECTORS.fileInput).last();
+        if ((await fileInput.count()) > 0) {
+          console.log(`[${chatName}] Uploading media via file input: ${path.basename(chosen)}`);
+          await fileInput.setInputFiles(chosen);
+          await page.waitForTimeout(2000);
+          await this.submitUploadedMedia(page);
+          console.log(`[${chatName}] Sent photo/video!`);
+          return;
         }
       }
 
