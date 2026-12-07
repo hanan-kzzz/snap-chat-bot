@@ -18,6 +18,7 @@ export class SnapchatWebBot {
   private page: Page | null = null;
   private running = false;
   private readonly lastHandledByChat = new Map<string, string>();
+  private readonly greetedNewFriends = new Set<string>();
   private readonly sidebarCooldown = new Map<string, number>();
   private lastStatusLog = '';
 
@@ -172,6 +173,29 @@ export class SnapchatWebBot {
 
     const history = await this.readRecentMessages(page, inputRect.x, inputRect.y);
     if (history.length === 0) {
+      if (this.config.chatWithNewFriends && !this.greetedNewFriends.has(chatName)) {
+        if (!this.config.autoSend) {
+          const currentDraft = (await inputBox.innerText().catch(() => '')).trim();
+          if (currentDraft.length > 0) return;
+        }
+
+        this.lastStatusLog = '';
+        console.log(`[${chatName}] New add-back friend with no messages yet. Generating opener...`);
+        const opener = await this.gemini.generateIcebreaker(chatName);
+        this.greetedNewFriends.add(chatName);
+
+        await inputBox.click();
+        await inputBox.fill(opener);
+
+        if (this.config.autoSend) {
+          await page.keyboard.press('Enter');
+          console.log(`[${chatName}] Sent opener: "${opener}"`);
+        } else {
+          console.log(`[${chatName}] Drafted opener (press Enter in browser to send): "${opener}"`);
+        }
+        return;
+      }
+
       this.logStatus(`[${chatName}] Chat is open, but no messages were detected in the pane yet.`);
       await this.openNextUnreadChat(page);
       return;
@@ -230,7 +254,8 @@ export class SnapchatWebBot {
     }
 
     const now = Date.now();
-    const candidates = await page.evaluate(() => {
+    const includeNewFriends = this.config.chatWithNewFriends;
+    const candidates = await page.evaluate((checkNewFriends) => {
       const items = Array.from(document.querySelectorAll('[role="listitem"]'));
       const matches: { index: number; label: string }[] = [];
 
@@ -238,14 +263,18 @@ export class SnapchatWebBot {
         const rect = el.getBoundingClientRect();
         if (rect.width < 80 || rect.height < 30 || rect.left > 420) return;
         const text = (el.textContent ?? '').trim();
-        if (/\bNew Chat\b/i.test(text)) {
+        const isUnread = /\bNew Chat\b/i.test(text);
+        const isNewFriend =
+          checkNewFriends && /\b(Say Hi!?|New Friend|Tap to chat|Added you|Just added)\b/i.test(text);
+
+        if (isUnread || isNewFriend) {
           const firstLine = (el as HTMLElement).innerText?.split('\n')[0]?.trim() || text.slice(0, 30);
           matches.push({ index, label: firstLine });
         }
       });
 
       return matches;
-    }).catch(() => [] as { index: number; label: string }[]);
+    }, includeNewFriends).catch(() => [] as { index: number; label: string }[]);
 
     for (const item of candidates) {
       if (!this.isChatAllowed(item.label)) continue;

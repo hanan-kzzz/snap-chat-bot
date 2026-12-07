@@ -46,4 +46,29 @@ export class GeminiReplyGenerator {
 
     return text;
   }
+
+  async generateIcebreaker(chatName: string): Promise<string> {
+    const prompt = [
+      `You just added ${chatName} back on Snapchat and there are no messages yet.`,
+      'Write a short, charming, flirty opening message to start the conversation.',
+      'Output ONLY the message text, with no quotes or prefixes.',
+    ].join('\n');
+
+    const response = await this.ai.models.generateContent({
+      model: this.model,
+      contents: prompt,
+      config: {
+        systemInstruction: this.persona,
+        temperature: 0.85,
+        maxOutputTokens: 120,
+      },
+    });
+
+    const text = response.text?.trim();
+    if (!text) {
+      throw new Error('Gemini returned an empty response.');
+    }
+
+    return text;
+  }
 }

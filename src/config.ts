@@ -8,6 +8,7 @@ export interface BotConfig {
   pollIntervalMs: number;
   autoSend: boolean;
   headless: boolean;
+  chatWithNewFriends: boolean;
   allowedChats: string[];
   userDataDir: string;
   storageStateBase64?: string;
@@ -42,6 +43,7 @@ export function loadConfig(): BotConfig {
     pollIntervalMs,
     autoSend: process.env.AUTO_SEND?.trim().toLowerCase() === 'true',
     headless: process.env.HEADLESS?.trim().toLowerCase() === 'true',
+    chatWithNewFriends: process.env.CHAT_WITH_NEW_FRIENDS?.trim().toLowerCase() !== 'false',
     allowedChats,
     userDataDir,
     storageStateBase64: process.env.SNAPCHAT_STORAGE_STATE_BASE64?.trim() || undefined,
