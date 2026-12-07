@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: snap-chat-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: AUTO_SEND
+        value: "true"
+      - key: HEADLESS
+        value: "true"
+      - key: BOT_PERSONA
+        value: You are replying on Snapchat with a playful, flirty, and romantic vibe. Keep replies short (1-2 sentences), charming, warm, and natural—use subtle teasing, compliments, or cute emojis where it fits, and never sound robotic.
+      - key: POLL_INTERVAL_MS
+        value: "4000"
+      - key: ALLOWED_CHATS
+        value: ""

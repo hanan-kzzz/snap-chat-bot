@@ -1,0 +1,324 @@
+import { BrowserContext, Page, chromium } from 'playwright';
+import { BotConfig } from './config.js';
+import { ChatMessage, GeminiReplyGenerator } from './gemini.js';
+
+/**
+ * Semantic selectors for Snapchat Web (web.snapchat.com).
+ * Snapchat Web updates its hashed CSS classes frequently, so these selectors
+ * rely on ARIA roles and attributes where possible. Update them if the UI changes.
+ */
+const SELECTORS = {
+  messageInput: '[role="textbox"][contenteditable="true"], div[contenteditable="true"]',
+  captchaOrChallenge: 'iframe[src*="arkose"], iframe[src*="captcha"], iframe[src*="recaptcha"]',
+};
+
+export class SnapchatWebBot {
+  private context: BrowserContext | null = null;
+  private page: Page | null = null;
+  private running = false;
+  private readonly lastHandledByChat = new Map<string, string>();
+  private readonly sidebarCooldown = new Map<string, number>();
+  private lastStatusLog = '';
+
+  constructor(
+    private readonly config: BotConfig,
+    private readonly gemini: GeminiReplyGenerator
+  ) {}
+
+  async start(): Promise<void> {
+    console.log(`Launching browser (headless=${this.config.headless}) with profile: ${this.config.userDataDir}`);
+    this.context = await chromium.launchPersistentContext(this.config.userDataDir, {
+      headless: this.config.headless,
+      viewport: { width: 1280, height: 800 },
+      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    });
+
+    this.page = this.context.pages()[0] ?? (await this.context.newPage());
+    await this.page.goto('https://web.snapchat.com/', { waitUntil: 'domcontentloaded' });
+
+    console.log('');
+    console.log('=== Snapchat Web Bot Started ===');
+    console.log('1. If you are not logged in, log in manually in the browser window.');
+    console.log('2. Open a chat you want the bot to monitor (or set ALLOWED_CHATS in .env).');
+    console.log(
+      `3. Mode: ${
+        this.config.autoSend
+          ? 'AUTO_SEND=true (replies will be sent automatically)'
+          : 'AUTO_SEND=false (drafts will be typed into the box for your review)'
+      }`
+    );
+    console.log('Press Ctrl+C in this terminal to stop.');
+    console.log('');
+
+    this.running = true;
+    await this.pollLoop();
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    if (this.context) {
+      await this.context.close();
+      this.context = null;
+      this.page = null;
+    }
+    console.log('Bot stopped.');
+  }
+
+  private async pollLoop(): Promise<void> {
+    while (this.running && this.page) {
+      try {
+        await this.tick(this.page);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (this.running) {
+          console.error(`[Poll Error] ${message}`);
+        }
+      }
+
+      if (!this.running) break;
+      await new Promise((resolve) => setTimeout(resolve, this.config.pollIntervalMs));
+    }
+  }
+
+  private logStatus(msg: string): void {
+    if (msg !== this.lastStatusLog) {
+      this.lastStatusLog = msg;
+      console.log(msg);
+    }
+  }
+
+  private async getVisibleChatInput(page: Page) {
+    const inputs = page.locator(SELECTORS.messageInput);
+    const count = await inputs.count();
+    for (let i = count - 1; i >= 0; i--) {
+      const candidate = inputs.nth(i);
+      const box = await candidate.boundingBox().catch(() => null);
+      if (box && box.width > 100 && box.height > 10 && box.y > 200) {
+        return { locator: candidate, box };
+      }
+    }
+    return null;
+  }
+
+  private async tick(page: Page): Promise<void> {
+    // Pause if a verification/CAPTCHA challenge is present so the user can handle it manually.
+    const hasChallenge = (await page.locator(SELECTORS.captchaOrChallenge).count()) > 0;
+    if (hasChallenge) {
+      this.logStatus('[Paused] Verification/CAPTCHA detected. Please complete it manually in the browser.');
+      return;
+    }
+
+    const inputInfo = await this.getVisibleChatInput(page);
+
+    // If no chat is open, or the current chat doesn't need a reply, scan sidebar for unread chats.
+    if (!inputInfo) {
+      const opened = await this.openNextUnreadChat(page);
+      if (!opened) {
+        this.logStatus('[Waiting] No open chat or unread "New Chat" found in sidebar.');
+        return;
+      }
+      await page.waitForTimeout(800);
+    }
+
+    const activeInput = await this.getVisibleChatInput(page);
+    if (!activeInput) {
+      this.logStatus('[Waiting] No open chat input box detected yet.');
+      return;
+    }
+
+    const { locator: inputBox, box: inputRect } = activeInput;
+    const chatName = await this.getActiveChatName(page, inputRect.x);
+    if (!this.isChatAllowed(chatName)) {
+      this.logStatus(`[Skipped] Chat "${chatName}" is not in ALLOWED_CHATS.`);
+      const opened = await this.openNextUnreadChat(page);
+      if (opened) await page.waitForTimeout(800);
+      return;
+    }
+
+    const history = await this.readRecentMessages(page, inputRect.x, inputRect.y);
+    if (history.length === 0) {
+      this.logStatus(`[${chatName}] Chat is open, but no messages were detected in the pane yet.`);
+      await this.openNextUnreadChat(page);
+      return;
+    }
+
+    const latest = history[history.length - 1];
+    if (latest.sender !== 'them') {
+      const opened = await this.openNextUnreadChat(page);
+      if (!opened) {
+        this.logStatus(
+          `[${chatName}] Latest message is from you ("${latest.text.slice(0, 40)}"). Waiting for unread chats...`
+        );
+      }
+      return;
+    }
+
+    const fingerprint = `${history.length}:${latest.text}`;
+    if (this.lastHandledByChat.get(chatName) === fingerprint) {
+      await this.openNextUnreadChat(page);
+      return;
+    }
+
+    // Avoid overwriting text the user is currently typing in draft mode.
+    if (!this.config.autoSend) {
+      const currentDraft = (await inputBox.innerText().catch(() => '')).trim();
+      if (currentDraft.length > 0) {
+        this.logStatus(`[${chatName}] Input box already has text ("${currentDraft.slice(0, 30)}"). Press Enter to send or clear it.`);
+        return;
+      }
+    }
+
+    this.lastStatusLog = '';
+    console.log(`[${chatName}] New message: "${latest.text}"`);
+    const reply = await this.gemini.generateReply(chatName, history);
+    this.lastHandledByChat.set(chatName, fingerprint);
+
+    await inputBox.click();
+    await inputBox.fill(reply);
+
+    if (this.config.autoSend) {
+      await page.keyboard.press('Enter');
+      console.log(`[${chatName}] Sent reply: "${reply}"`);
+    } else {
+      console.log(`[${chatName}] Drafted reply (press Enter in browser to send): "${reply}"`);
+    }
+  }
+
+  private async openNextUnreadChat(page: Page): Promise<boolean> {
+    // In draft mode, don't switch away if there is already unsent text in the input box.
+    if (!this.config.autoSend) {
+      const activeInput = await this.getVisibleChatInput(page);
+      if (activeInput) {
+        const currentDraft = (await activeInput.locator.innerText().catch(() => '')).trim();
+        if (currentDraft.length > 0) return false;
+      }
+    }
+
+    const now = Date.now();
+    const candidates = await page.evaluate(() => {
+      const items = Array.from(document.querySelectorAll('[role="listitem"]'));
+      const matches: { index: number; label: string }[] = [];
+
+      items.forEach((el, index) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 80 || rect.height < 30 || rect.left > 420) return;
+        const text = (el.textContent ?? '').trim();
+        if (/\bNew Chat\b/i.test(text)) {
+          const firstLine = (el as HTMLElement).innerText?.split('\n')[0]?.trim() || text.slice(0, 30);
+          matches.push({ index, label: firstLine });
+        }
+      });
+
+      return matches;
+    }).catch(() => [] as { index: number; label: string }[]);
+
+    for (const item of candidates) {
+      if (!this.isChatAllowed(item.label)) continue;
+      const lastTried = this.sidebarCooldown.get(item.label) ?? 0;
+      if (now - lastTried < 20_000) continue;
+
+      this.sidebarCooldown.set(item.label, now);
+      console.log(`[Sidebar] Opening unread chat: "${item.label}"`);
+      await page.locator('[role="listitem"]').nth(item.index).click();
+      return true;
+    }
+
+    return false;
+  }
+
+  private isChatAllowed(chatName: string): boolean {
+    if (this.config.allowedChats.length === 0) {
+      return true;
+    }
+    const normalized = chatName.toLowerCase();
+    return this.config.allowedChats.some((allowed) => normalized.includes(allowed.toLowerCase()));
+  }
+
+  private async getActiveChatName(page: Page, boxX: number): Promise<string> {
+    const name = await page.evaluate((x) => {
+      const candidates = Array.from(
+        document.querySelectorAll('h1, h2, h3, [role="heading"], header span, header div')
+      );
+      for (const el of candidates) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        // Must be in the chat pane (aligned with or right of the message input) and near the top
+        if (rect.left < x - 60 || rect.top > 120) continue;
+        const text = (el.textContent ?? '').trim();
+        if (
+          text &&
+          text.length <= 50 &&
+          !/^(ME|Snapchat|Today|Yesterday|Chat|Send a chat)$/i.test(text)
+        ) {
+          return text;
+        }
+      }
+      return '';
+    }, boxX).catch(() => '');
+
+    return name || 'Friend';
+  }
+
+  private async readRecentMessages(
+    page: Page,
+    boxX: number,
+    boxY: number
+  ): Promise<ChatMessage[]> {
+    const messages = await page.evaluate(
+      ({ x, y }) => {
+        const results: { sender: 'me' | 'them'; text: string }[] = [];
+        const seen = new Set<string>();
+
+        // Query leaf-ish text elements inside the open chat pane (right of sidebar, above input box)
+        const nodes = Array.from(
+          document.querySelectorAll('[data-testid="message-text"], [dir="auto"], span, p')
+        );
+
+        for (const el of nodes) {
+          if (el.children.length > 0) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) continue;
+          if (rect.left < x - 60 || rect.top < 75 || rect.bottom > y - 4) continue;
+
+          const text = (el.textContent ?? '').trim();
+          if (!text) continue;
+          if (
+            /^(Delivered|Opened|Received|New Snap|Tap to view|Today|Yesterday|ME|Send a chat|Saved|Unsaved)$/i.test(
+              text
+            )
+          ) {
+            continue;
+          }
+
+          const key = `${Math.round(rect.top)}:${text}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          // Walk up a few levels to see if this message block has a "ME" sender header
+          let isMe = false;
+          let cur: HTMLElement | null = el.parentElement;
+          for (let depth = 0; depth < 6 && cur; depth++) {
+            const curRect = cur.getBoundingClientRect();
+            if (curRect.height > 260) break;
+            const firstLine = (cur.innerText ?? '').split('\n')[0]?.trim() ?? '';
+            if (/^ME$/i.test(firstLine)) {
+              isMe = true;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+
+          results.push({
+            sender: isMe ? 'me' : 'them',
+            text,
+          });
+        }
+
+        return results.slice(-15);
+      },
+      { x: boxX, y: boxY }
+    ).catch(() => [] as ChatMessage[]);
+
+    return messages;
+  }
+}
