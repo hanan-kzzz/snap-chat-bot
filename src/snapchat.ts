@@ -268,31 +268,72 @@ export class SnapchatWebBot {
 
   private async trySendCameraSnap(page: Page, chatName: string): Promise<void> {
     try {
-      // 1. Try uploading a photo from "photos and videos/" if a file input is available (most reliable)
-      const fileInput = page.locator(SELECTORS.fileInput).first();
-      if ((await fileInput.count()) > 0) {
-        const photosDir = path.resolve('photos and videos');
-        const files = fs.existsSync(photosDir)
-          ? fs
-              .readdirSync(photosDir)
-              .filter((f) => /\.(png|jpe?g|webp|mp4)$/i.test(f))
-              .map((f) => path.join(photosDir, f))
-          : [];
+      const photosDir = path.resolve('photos and videos');
+      const files = fs.existsSync(photosDir)
+        ? fs
+            .readdirSync(photosDir)
+            .filter((f) => /\.(png|jpe?g|webp|mp4)$/i.test(f))
+            .map((f) => path.join(photosDir, f))
+        : [];
 
-        if (files.length > 0) {
-          const chosen = files[randomBetween(0, files.length - 1)];
-          console.log(`[${chatName}] Uploading media: ${path.basename(chosen)}`);
+      if (files.length > 0) {
+        const chosen = files[randomBetween(0, files.length - 1)];
+
+        // 1a. If <input type="file"> is already in the DOM, use it directly
+        const fileInput = page.locator(SELECTORS.fileInput).first();
+        if ((await fileInput.count()) > 0) {
+          console.log(`[${chatName}] Uploading media via file input: ${path.basename(chosen)}`);
           await fileInput.setInputFiles(chosen);
           await page.waitForTimeout(1500);
-
-          const sendBtn = page.locator(SELECTORS.sendSnapButton).last();
-          if ((await sendBtn.count()) > 0 && (await sendBtn.isVisible().catch(() => false))) {
-            await sendBtn.click();
-          } else {
-            await page.keyboard.press('Enter');
-          }
+          await this.submitUploadedMedia(page);
           console.log(`[${chatName}] Sent photo/video!`);
           return;
+        }
+
+        // 1b. Click the Gallery/Upload button on the right side of the "Send a chat" bar
+        const activeInput = await this.getVisibleChatInput(page);
+        if (activeInput) {
+          const galleryBtnIndex = await page.evaluate(
+            ({ boxX, boxY, boxH }) => {
+              const buttons = Array.from(document.querySelectorAll('button'));
+              let bestIdx = -1;
+              let maxLeft = -1;
+              buttons.forEach((btn, idx) => {
+                const r = btn.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) return;
+                // Same horizontal row as the chat input, to the right of the input start
+                if (r.left > boxX && Math.abs(r.top + r.height / 2 - (boxY + boxH / 2)) < 35) {
+                  if (r.left > maxLeft) {
+                    maxLeft = r.left;
+                    bestIdx = idx;
+                  }
+                }
+              });
+              return bestIdx;
+            },
+            {
+              boxX: activeInput.box.x,
+              boxY: activeInput.box.y,
+              boxH: activeInput.box.height,
+            }
+          );
+
+          if (galleryBtnIndex >= 0) {
+            console.log(`[${chatName}] Clicking gallery button to upload: ${path.basename(chosen)}`);
+            const galleryBtn = page.locator('button').nth(galleryBtnIndex);
+            const [fileChooser] = await Promise.all([
+              page.waitForEvent('filechooser', { timeout: 4000 }).catch(() => null),
+              galleryBtn.click(),
+            ]);
+
+            if (fileChooser) {
+              await fileChooser.setFiles(chosen);
+              await page.waitForTimeout(1500);
+              await this.submitUploadedMedia(page);
+              console.log(`[${chatName}] Sent photo/video!`);
+              return;
+            }
+          }
         }
       }
 
@@ -336,6 +377,15 @@ export class SnapchatWebBot {
       console.log(`[${chatName}] Sent virtual-camera Snap!`);
     } catch (err) {
       console.warn(`[${chatName}] Snap send failed: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
+  private async submitUploadedMedia(page: Page): Promise<void> {
+    const sendBtn = page.locator(SELECTORS.sendSnapButton).last();
+    if ((await sendBtn.count()) > 0 && (await sendBtn.isVisible().catch(() => false))) {
+      await sendBtn.click();
+    } else {
+      await page.keyboard.press('Enter');
     }
   }
 
@@ -392,7 +442,7 @@ export class SnapchatWebBot {
         const rect = el.getBoundingClientRect();
         if (rect.width < 80 || rect.height < 30 || rect.left > 420) return;
         const text = (el.textContent ?? '').trim();
-        const isUnread = /\bNew Chat\b/i.test(text);
+        const isUnread = /\b(New Chat|New Chats and Snaps)\b/i.test(text);
         const isNewFriend =
           checkNewFriends && /\b(Say Hi!?|New Friend|Tap to chat|Added you|Just added)\b/i.test(text);
 
