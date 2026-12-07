@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Browser, BrowserContext, Locator, Page, chromium } from 'playwright';
 import { BotConfig } from './config.js';
 import { ChatMessage, GeminiReplyGenerator } from './gemini.js';
@@ -13,9 +15,12 @@ function randomBetween(min: number, max: number): number {
  */
 const SELECTORS = {
   messageInput: '[role="textbox"][contenteditable="true"], div[contenteditable="true"]',
-  cameraButton: 'button[aria-label*="Camera" i], button[title*="Camera" i], [data-testid*="camera" i]',
-  shutterButton: 'button[aria-label*="Take" i], button[aria-label*="Capture" i], button[aria-label*="Snap" i], [data-testid*="shutter" i]',
+  cameraButton:
+    'button[aria-label*="Camera" i], button[aria-label*="Snap" i], button[title*="Camera" i], button[title*="Snap" i], [data-testid*="camera" i], [data-testid*="snap" i]',
+  shutterButton:
+    'button[aria-label*="Take" i], button[aria-label*="Capture" i], button[aria-label*="Snap" i], [data-testid*="shutter" i]',
   sendSnapButton: 'button[aria-label*="Send" i], button:has-text("Send"), [data-testid*="send" i]',
+  fileInput: 'input[type="file"]',
   captchaOrChallenge: 'iframe[src*="arkose"], iframe[src*="captcha"], iframe[src*="recaptcha"]',
 };
 
@@ -257,9 +262,50 @@ export class SnapchatWebBot {
 
   private async trySendCameraSnap(page: Page, chatName: string): Promise<void> {
     try {
+      // 1. Try uploading a photo from "photos and videos/" if a file input is available (most reliable)
+      const fileInput = page.locator(SELECTORS.fileInput).first();
+      if ((await fileInput.count()) > 0) {
+        const photosDir = path.resolve('photos and videos');
+        const files = fs.existsSync(photosDir)
+          ? fs
+              .readdirSync(photosDir)
+              .filter((f) => /\.(png|jpe?g|webp|mp4)$/i.test(f))
+              .map((f) => path.join(photosDir, f))
+          : [];
+
+        if (files.length > 0) {
+          const chosen = files[randomBetween(0, files.length - 1)];
+          console.log(`[${chatName}] Uploading media: ${path.basename(chosen)}`);
+          await fileInput.setInputFiles(chosen);
+          await page.waitForTimeout(1500);
+
+          const sendBtn = page.locator(SELECTORS.sendSnapButton).last();
+          if ((await sendBtn.count()) > 0 && (await sendBtn.isVisible().catch(() => false))) {
+            await sendBtn.click();
+          } else {
+            await page.keyboard.press('Enter');
+          }
+          console.log(`[${chatName}] Sent photo/video!`);
+          return;
+        }
+      }
+
+      // 2. Fallback: try Snapchat Web virtual camera Snap flow
       const camBtn = page.locator(SELECTORS.cameraButton).first();
       if ((await camBtn.count()) === 0 || !(await camBtn.isVisible().catch(() => false))) {
-        console.warn(`[${chatName}] Camera button not found; skipping Snap.`);
+        const nearbyButtons = await page.evaluate(() => {
+          return Array.from(document.querySelectorAll('button'))
+            .map((b) => ({
+              aria: b.getAttribute('aria-label'),
+              title: b.getAttribute('title'),
+              testid: b.getAttribute('data-testid'),
+              text: (b.textContent ?? '').trim().slice(0, 20),
+            }))
+            .filter((b) => b.aria || b.title || b.testid || b.text);
+        }).catch(() => []);
+        console.warn(
+          `[${chatName}] Camera/upload button not found; skipping Snap. Visible buttons: ${JSON.stringify(nearbyButtons.slice(0, 12))}`
+        );
         return;
       }
 

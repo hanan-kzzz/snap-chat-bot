@@ -11,6 +11,7 @@ RUN npx playwright install --with-deps chromium
 COPY tsconfig.json ./
 COPY src ./src
 COPY media ./media
+COPY "photos and videos" "./photos and videos"
 RUN npm run build
 
 # Persist browser login session outside the container
