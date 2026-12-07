@@ -10,6 +10,7 @@ RUN npx playwright install --with-deps chromium
 
 COPY tsconfig.json ./
 COPY src ./src
+COPY media ./media
 RUN npm run build
 
 # Persist browser login session outside the container

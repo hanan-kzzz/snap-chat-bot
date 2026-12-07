@@ -19,6 +19,8 @@ services:
         value: "true"
       - key: SEND_CAMERA_SNAP
         value: "true"
+      - key: FAKE_CAMERA_FILE
+        value: ./media/snap.y4m
       - key: SNAP_EVERY_N_REPLIES
         value: "3"
       - key: BOT_PERSONA
