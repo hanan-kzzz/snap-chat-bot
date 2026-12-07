@@ -16,6 +16,7 @@ export interface BotConfig {
   fakeCameraFile?: string;
   snapEveryNReplies: number;
   allowedChats: string[];
+  blockedChats: string[];
   userDataDir: string;
   storageStateBase64?: string;
 }
@@ -36,6 +37,15 @@ export function loadConfig(): BotConfig {
   const allowedChats = (process.env.ALLOWED_CHATS ?? '')
     .split(',')
     .map((name) => name.trim())
+    .filter(Boolean);
+
+  const blockedChats = (process.env.BLOCKED_CHATS ?? '')
+    .split(',')
+    .map((entry) => {
+      const trimmed = entry.trim();
+      const match = trimmed.match(/\/web\/([a-zA-Z0-9-]+)/);
+      return match ? match[1] : trimmed;
+    })
     .filter(Boolean);
 
   const userDataDir = path.resolve(process.env.USER_DATA_DIR?.trim() || './.browser-profile');
@@ -75,6 +85,7 @@ export function loadConfig(): BotConfig {
     fakeCameraFile,
     snapEveryNReplies,
     allowedChats,
+    blockedChats,
     userDataDir,
     storageStateBase64: process.env.SNAPCHAT_STORAGE_STATE_BASE64?.trim() || undefined,
   };

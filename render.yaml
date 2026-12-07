@@ -35,3 +35,5 @@ services:
         value: "7000"
       - key: ALLOWED_CHATS
         value: ""
+      - key: BLOCKED_CHATS
+        value: 0f46fd0a-c5ef-593c-94f6-8db81e9b13e3

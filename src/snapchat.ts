@@ -190,6 +190,12 @@ export class SnapchatWebBot {
 
     const { locator: inputBox, box: inputRect } = activeInput;
     const chatName = await this.getActiveChatName(page, inputRect.x);
+    if (this.isChatBlocked(page.url(), chatName)) {
+      this.logStatus(`[Blocked] Ignoring chat "${chatName}" (${page.url()}).`);
+      const opened = await this.openNextUnreadChat(page);
+      if (opened) await page.waitForTimeout(800);
+      return;
+    }
     if (!this.isChatAllowed(chatName)) {
       this.logStatus(`[Skipped] Chat "${chatName}" is not in ALLOWED_CHATS.`);
       const opened = await this.openNextUnreadChat(page);
@@ -380,7 +386,7 @@ export class SnapchatWebBot {
     const includeNewFriends = this.config.chatWithNewFriends;
     const candidates = await page.evaluate((checkNewFriends) => {
       const items = Array.from(document.querySelectorAll('[role="listitem"]'));
-      const matches: { index: number; label: string }[] = [];
+      const matches: { index: number; label: string; href: string }[] = [];
 
       items.forEach((el, index) => {
         const rect = el.getBoundingClientRect();
@@ -392,14 +398,16 @@ export class SnapchatWebBot {
 
         if (isUnread || isNewFriend) {
           const firstLine = (el as HTMLElement).innerText?.split('\n')[0]?.trim() || text.slice(0, 30);
-          matches.push({ index, label: firstLine });
+          const href = el.getAttribute('href') || el.querySelector('a[href]')?.getAttribute('href') || '';
+          matches.push({ index, label: firstLine, href });
         }
       });
 
       return matches;
-    }, includeNewFriends).catch(() => [] as { index: number; label: string }[]);
+    }, includeNewFriends).catch(() => [] as { index: number; label: string; href: string }[]);
 
     for (const item of candidates) {
+      if (this.isChatBlocked(item.href, item.label)) continue;
       if (!this.isChatAllowed(item.label)) continue;
       const lastTried = this.sidebarCooldown.get(item.label) ?? 0;
       if (now - lastTried < 20_000) continue;
@@ -411,6 +419,18 @@ export class SnapchatWebBot {
     }
 
     return false;
+  }
+
+  private isChatBlocked(urlOrHref: string, chatName: string): boolean {
+    if (this.config.blockedChats.length === 0) {
+      return false;
+    }
+    const normalizedUrl = urlOrHref.toLowerCase();
+    const normalizedName = chatName.toLowerCase();
+    return this.config.blockedChats.some((blocked) => {
+      const b = blocked.toLowerCase();
+      return (normalizedUrl && normalizedUrl.includes(b)) || normalizedName.includes(b);
+    });
   }
 
   private isChatAllowed(chatName: string): boolean {
