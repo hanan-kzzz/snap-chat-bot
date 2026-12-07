@@ -10,6 +10,7 @@ export interface BotConfig {
   headless: boolean;
   allowedChats: string[];
   userDataDir: string;
+  storageStateBase64?: string;
 }
 
 export function loadConfig(): BotConfig {
@@ -43,5 +44,6 @@ export function loadConfig(): BotConfig {
     headless: process.env.HEADLESS?.trim().toLowerCase() === 'true',
     allowedChats,
     userDataDir,
+    storageStateBase64: process.env.SNAPCHAT_STORAGE_STATE_BASE64?.trim() || undefined,
   };
 }

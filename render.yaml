@@ -7,6 +7,8 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false
+      - key: SNAPCHAT_STORAGE_STATE_BASE64
+        sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: AUTO_SEND

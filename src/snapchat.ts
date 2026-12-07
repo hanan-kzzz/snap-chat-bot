@@ -1,4 +1,4 @@
-import { BrowserContext, Page, chromium } from 'playwright';
+import { Browser, BrowserContext, Page, chromium } from 'playwright';
 import { BotConfig } from './config.js';
 import { ChatMessage, GeminiReplyGenerator } from './gemini.js';
 
@@ -13,6 +13,7 @@ const SELECTORS = {
 };
 
 export class SnapchatWebBot {
+  private browser: Browser | null = null;
   private context: BrowserContext | null = null;
   private page: Page | null = null;
   private running = false;
@@ -26,12 +27,35 @@ export class SnapchatWebBot {
   ) {}
 
   async start(): Promise<void> {
-    console.log(`Launching browser (headless=${this.config.headless}) with profile: ${this.config.userDataDir}`);
-    this.context = await chromium.launchPersistentContext(this.config.userDataDir, {
-      headless: this.config.headless,
-      viewport: { width: 1280, height: 800 },
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    });
+    const launchArgs = [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--disable-extensions',
+      '--js-flags=--max-old-space-size=256',
+    ];
+
+    if (this.config.storageStateBase64) {
+      console.log(`Launching browser (headless=${this.config.headless}) with SNAPCHAT_STORAGE_STATE_BASE64`);
+      const stateJson = Buffer.from(this.config.storageStateBase64, 'base64').toString('utf8');
+      const storageState = JSON.parse(stateJson);
+      this.browser = await chromium.launch({
+        headless: this.config.headless,
+        args: launchArgs,
+      });
+      this.context = await this.browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        storageState,
+      });
+    } else {
+      console.log(`Launching browser (headless=${this.config.headless}) with profile: ${this.config.userDataDir}`);
+      this.context = await chromium.launchPersistentContext(this.config.userDataDir, {
+        headless: this.config.headless,
+        viewport: { width: 1280, height: 800 },
+        args: launchArgs,
+      });
+    }
 
     this.page = this.context.pages()[0] ?? (await this.context.newPage());
     await this.page.goto('https://web.snapchat.com/', { waitUntil: 'domcontentloaded' });
@@ -60,6 +84,10 @@ export class SnapchatWebBot {
       await this.context.close();
       this.context = null;
       this.page = null;
+    }
+    if (this.browser) {
+      await this.browser.close();
+      this.browser = null;
     }
     console.log('Bot stopped.');
   }
@@ -101,6 +129,13 @@ export class SnapchatWebBot {
   }
 
   private async tick(page: Page): Promise<void> {
+    if (page.url().includes('accounts.snapchat.com')) {
+      this.logStatus(
+        '[Auth Required] Snapchat is on the login page. Run "npm run export-session" locally and set SNAPCHAT_STORAGE_STATE_BASE64 on Render.'
+      );
+      return;
+    }
+
     // Pause if a verification/CAPTCHA challenge is present so the user can handle it manually.
     const hasChallenge = (await page.locator(SELECTORS.captchaOrChallenge).count()) > 0;
     if (hasChallenge) {
