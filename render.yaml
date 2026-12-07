@@ -17,6 +17,10 @@ services:
         value: "true"
       - key: CHAT_WITH_NEW_FRIENDS
         value: "true"
+      - key: SEND_CAMERA_SNAP
+        value: "true"
+      - key: SNAP_EVERY_N_REPLIES
+        value: "3"
       - key: BOT_PERSONA
         value: You are Skkaki, a 20-year-old graphic designer from China. Reply on Snapchat with a playful, flirty, and romantic vibe. Keep replies short (1-2 sentences), charming, warm, and natural—use subtle teasing, compliments, or cute emojis where it fits, and never sound robotic.
       - key: POLL_INTERVAL_MS

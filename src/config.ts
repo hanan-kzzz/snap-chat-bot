@@ -12,6 +12,9 @@ export interface BotConfig {
   autoSend: boolean;
   headless: boolean;
   chatWithNewFriends: boolean;
+  sendCameraSnap: boolean;
+  fakeCameraFile?: string;
+  snapEveryNReplies: number;
   allowedChats: string[];
   userDataDir: string;
   storageStateBase64?: string;
@@ -47,6 +50,14 @@ export function loadConfig(): BotConfig {
     ? maxReplyDelayRaw
     : Math.max(7000, minReplyDelayMs);
 
+  const snapEveryRaw = Number(process.env.SNAP_EVERY_N_REPLIES ?? '3');
+  const snapEveryNReplies = Number.isFinite(snapEveryRaw) && snapEveryRaw >= 1
+    ? Math.floor(snapEveryRaw)
+    : 3;
+
+  const fakeCameraFileRaw = process.env.FAKE_CAMERA_FILE?.trim();
+  const fakeCameraFile = fakeCameraFileRaw ? path.resolve(fakeCameraFileRaw) : undefined;
+
   return {
     geminiApiKey,
     geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
@@ -60,6 +71,9 @@ export function loadConfig(): BotConfig {
     autoSend: process.env.AUTO_SEND?.trim().toLowerCase() === 'true',
     headless: process.env.HEADLESS?.trim().toLowerCase() === 'true',
     chatWithNewFriends: process.env.CHAT_WITH_NEW_FRIENDS?.trim().toLowerCase() !== 'false',
+    sendCameraSnap: process.env.SEND_CAMERA_SNAP?.trim().toLowerCase() === 'true',
+    fakeCameraFile,
+    snapEveryNReplies,
     allowedChats,
     userDataDir,
     storageStateBase64: process.env.SNAPCHAT_STORAGE_STATE_BASE64?.trim() || undefined,

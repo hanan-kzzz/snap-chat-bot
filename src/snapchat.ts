@@ -13,6 +13,9 @@ function randomBetween(min: number, max: number): number {
  */
 const SELECTORS = {
   messageInput: '[role="textbox"][contenteditable="true"], div[contenteditable="true"]',
+  cameraButton: 'button[aria-label*="Camera" i], button[title*="Camera" i], [data-testid*="camera" i]',
+  shutterButton: 'button[aria-label*="Take" i], button[aria-label*="Capture" i], button[aria-label*="Snap" i], [data-testid*="shutter" i]',
+  sendSnapButton: 'button[aria-label*="Send" i], button:has-text("Send"), [data-testid*="send" i]',
   captchaOrChallenge: 'iframe[src*="arkose"], iframe[src*="captcha"], iframe[src*="recaptcha"]',
 };
 
@@ -23,6 +26,7 @@ export class SnapchatWebBot {
   private running = false;
   private readonly lastHandledByChat = new Map<string, string>();
   private readonly greetedNewFriends = new Set<string>();
+  private readonly replyCountByChat = new Map<string, number>();
   private readonly sidebarCooldown = new Map<string, number>();
   private lastStatusLog = '';
 
@@ -39,7 +43,14 @@ export class SnapchatWebBot {
       '--disable-gpu',
       '--disable-extensions',
       '--js-flags=--max-old-space-size=256',
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
     ];
+
+    if (this.config.fakeCameraFile) {
+      launchArgs.push(`--use-file-for-fake-video-capture=${this.config.fakeCameraFile}`);
+      console.log(`Using fake camera file: ${this.config.fakeCameraFile}`);
+    }
 
     if (this.config.storageStateBase64) {
       console.log(`Launching browser (headless=${this.config.headless}) with SNAPCHAT_STORAGE_STATE_BASE64`);
@@ -233,6 +244,47 @@ export class SnapchatWebBot {
     const reply = await this.gemini.generateReply(chatName, history);
     this.lastHandledByChat.set(chatName, fingerprint);
     await this.deliverMessage(page, inputBox, chatName, reply, 'reply');
+
+    if (this.config.sendCameraSnap && this.config.autoSend) {
+      const count = (this.replyCountByChat.get(chatName) ?? 0) + 1;
+      this.replyCountByChat.set(chatName, count);
+      const askedForSnap = /\b(snap|selfie|pic|photo|streaks?)\b/i.test(latest.text);
+      if (askedForSnap || count % this.config.snapEveryNReplies === 0) {
+        await this.trySendCameraSnap(page, chatName);
+      }
+    }
+  }
+
+  private async trySendCameraSnap(page: Page, chatName: string): Promise<void> {
+    try {
+      const camBtn = page.locator(SELECTORS.cameraButton).first();
+      if ((await camBtn.count()) === 0 || !(await camBtn.isVisible().catch(() => false))) {
+        console.warn(`[${chatName}] Camera button not found; skipping Snap.`);
+        return;
+      }
+
+      console.log(`[${chatName}] Opening virtual camera to send a Snap...`);
+      await camBtn.click();
+      await page.waitForTimeout(1200);
+
+      const shutter = page.locator(SELECTORS.shutterButton).first();
+      if ((await shutter.count()) === 0) {
+        console.warn(`[${chatName}] Shutter button not found; skipping Snap.`);
+        return;
+      }
+      await shutter.click();
+      await page.waitForTimeout(900);
+
+      const sendBtn = page.locator(SELECTORS.sendSnapButton).last();
+      if ((await sendBtn.count()) === 0) {
+        console.warn(`[${chatName}] Send Snap button not found; skipping Snap.`);
+        return;
+      }
+      await sendBtn.click();
+      console.log(`[${chatName}] Sent virtual-camera Snap!`);
+    } catch (err) {
+      console.warn(`[${chatName}] Snap send failed: ${err instanceof Error ? err.message : err}`);
+    }
   }
 
   private async deliverMessage(
