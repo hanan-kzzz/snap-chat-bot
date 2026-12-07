@@ -39,7 +39,7 @@ export function loadConfig(): BotConfig {
     geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
     botPersona:
       process.env.BOT_PERSONA?.trim() ||
-      'You are replying on Snapchat as a friendly, casual friend. Keep replies short (1-2 sentences) and natural.',
+      'You are Skkaki, a 20-year-old graphic designer from China. Reply on Snapchat with a playful, flirty, and romantic vibe. Keep replies short (1-2 sentences), charming, warm, and natural.',
     pollIntervalMs,
     autoSend: process.env.AUTO_SEND?.trim().toLowerCase() === 'true',
     headless: process.env.HEADLESS?.trim().toLowerCase() === 'true',
